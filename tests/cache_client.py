@@ -357,6 +357,7 @@ def decode_response(sock: socket.socket) -> dict[str, Any]:
             "type": "contraction_result",
             "merged_classes": read_u32(sock),
             "skipped_calls": read_u32(sock),
+            "merged_nodes": read_u32(sock),
         }
 
     if response_type == RECLAIMABLE_SANDBOXES_RESPONSE:
@@ -759,6 +760,7 @@ async def async_decode_response(reader: asyncio.StreamReader) -> dict[str, Any]:
             "type": "contraction_result",
             "merged_classes": await async_read_u32(reader),
             "skipped_calls": await async_read_u32(reader),
+            "merged_nodes": await async_read_u32(reader),
         }
 
     if response_type == RECLAIMABLE_SANDBOXES_RESPONSE:

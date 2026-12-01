@@ -471,17 +471,18 @@ impl RequestHandler {
                 };
 
                 // An unknown task skips every call, like a missing parent.
-                let (merged_classes, skipped_calls) = match tcg {
+                let (merged_classes, skipped_calls, merged_nodes) = match tcg {
                     Some(tcg) => {
                         let mut tcg = tcg.lock().await;
                         tcg.apply_contraction(&parent_path, &classes, &settled)
                     }
-                    None => (0, class_call_count(&classes)),
+                    None => (0, class_call_count(&classes), 0),
                 };
 
                 Response::ContractionResult {
                     merged_classes,
                     skipped_calls,
+                    merged_nodes,
                 }
             }
         }
@@ -584,10 +585,12 @@ impl RequestHandler {
             Response::ContractionResult {
                 merged_classes,
                 skipped_calls,
+                merged_nodes,
             } => {
                 protocol_primitives::write_u8(stream, 12).await?;
                 protocol_primitives::write_u32(stream, merged_classes).await?;
                 protocol_primitives::write_u32(stream, skipped_calls).await?;
+                protocol_primitives::write_u32(stream, merged_nodes).await?;
             }
 
             Response::Error { message } => {
