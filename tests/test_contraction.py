@@ -181,12 +181,14 @@ async def rollout(task_id: str, history: list[SetCall], snapshots: bool = True) 
     return executor.total_executions
 
 
-async def contract(*task_ids: str, max_sandboxes: int = 4) -> int:
+async def contract(*task_ids: str, max_sandboxes: int = 4, summaries: dict | None = None) -> int:
     """Runs one contractor's jobs for task_ids until they end on their own.
 
     Returns the most sandboxes live at once since the last reset_workload.
+    Each job's JobSummary goes in summaries[task_id] when given.
     """
-    contractor = Contractor(DictSandbox, SetCall, 0.9, max_sandboxes, HOST, PORT)
+    on_summary = None if summaries is None else summaries.__setitem__
+    contractor = Contractor(DictSandbox, SetCall, 0.9, max_sandboxes, HOST, PORT, on_summary=on_summary)
     for task_id in task_ids:
         contractor.start(task_id)
     jobs = {contractor._jobs[task_id][0] for task_id in task_ids}  # No public wait
@@ -268,11 +270,17 @@ async def test_shared_children_merge_recursively(
     for history in ("x 1", "y 1"), ("x 01", "y 1"), ("x 1", "z 1"), ("x 01", "z 01"):
         await rollout(task_id, calls(*history))
     reset_workload()
-    await contract(task_id)
+    summaries: dict = {}
+    await contract(task_id, summaries=summaries)
     parent = await node_at(client, task_id, "x 1")
     children = sorted(sorted(child["tool_calls"]) for child in parent["children"])
     expected = sorted([[serialized("y 1")], sorted([serialized("z 1"), serialized("z 01")])])
     check(children == expected, f"expected one y child and one merged z child, got {children}")
+    # Two equal comparisons (x, then z) remove three nodes: x 01, its y 1 merged
+    # with x 1's, and z 01.
+    summary = summaries[task_id]
+    counts = (summary.equal_comparisons, summary.merged_nodes)
+    check(counts == (2, 3), f"expected 2 equal comparisons and 3 merged nodes, got {counts}")
     merged = await node_at(client, task_id, "x 01", "z 1")
     check(merged["settled"], f"expected the merged z node settled, got {merged}")
 

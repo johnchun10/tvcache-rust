@@ -41,26 +41,28 @@ impl ToolCallGraph {
     }
 
     /// Merges the child named by absorbed_call into the one named by survivor_call.
-    /// Returns false if the parent or either child is missing, or both calls name one child.
+    /// Returns the number of nodes removed: the absorbed child plus its descendants
+    /// merged into the survivor's because they share a tool call. Returns 0 if the
+    /// parent or either child is missing, or both calls name one child.
     pub fn merge_siblings(
         &mut self,
         parent_path: &[String],
         survivor_call: &str,
         absorbed_call: &str,
-    ) -> bool {
+    ) -> u32 {
         let mut merged = Merged::default();
         let (size_before, size_after) = {
             let Some(parent) = node_at_mut(&mut self.root, parent_path) else {
-                return false;
+                return 0;
             };
             let distinct = parent
                 .child(survivor_call)
                 .is_some_and(|survivor| !survivor.tool_calls.contains_key(absorbed_call));
             if !distinct {
-                return false;
+                return 0;
             }
             let Some(absorbed) = parent.remove_child(absorbed_call) else {
-                return false;
+                return 0;
             };
             let survivor = parent
                 .child_mut(survivor_call)
@@ -74,22 +76,23 @@ impl ToolCallGraph {
         self.number_of_sandboxes -= merged.reclaimable_sandboxes.len() as u32;
         self.size_in_bytes = self.size_in_bytes - size_before + size_after;
         self.add_reclaimable_sandboxes(&merged.reclaimable_sandboxes);
-        true
+        merged.absorbed_nodes
     }
 
     /// Merges each class of siblings into its first remaining member, then settles the
-    /// children named in settled. Returns the number of merged classes and of calls
-    /// that no longer find a child.
+    /// children named in settled. Returns the number of merged classes, of calls that
+    /// no longer find a child, and of nodes removed (merged siblings and the
+    /// descendants merged with them).
     pub fn apply_contraction(
         &mut self,
         parent_path: &[String],
         classes: &[Vec<String>],
         settled: &[String],
-    ) -> (u32, u32) {
+    ) -> (u32, u32, u32) {
         if node_at_mut(&mut self.root, parent_path).is_none() {
-            return (0, class_call_count(classes));
+            return (0, class_call_count(classes), 0);
         }
-        let (mut merged_classes, mut skipped_calls) = (0, 0);
+        let (mut merged_classes, mut skipped_calls, mut merged_nodes) = (0, 0, 0);
         for class in classes {
             let mut survivor: Option<&String> = None;
             let mut merged_any = false;
@@ -102,7 +105,9 @@ impl ToolCallGraph {
                 match survivor {
                     None => survivor = Some(call),
                     Some(survivor) => {
-                        merged_any |= self.merge_siblings(parent_path, survivor, call)
+                        let removed = self.merge_siblings(parent_path, survivor, call);
+                        merged_nodes += removed;
+                        merged_any |= removed > 0;
                     }
                 }
             }
@@ -116,7 +121,7 @@ impl ToolCallGraph {
                 }
             }
         }
-        (merged_classes, skipped_calls)
+        (merged_classes, skipped_calls, merged_nodes)
     }
 }
 
@@ -442,7 +447,7 @@ mod tests {
             (false, false)
         );
 
-        assert!(graph.merge_siblings(&[], "x", "y"));
+        assert!(graph.merge_siblings(&[], "x", "y") > 0);
         let merged = graph.root.child("y").unwrap();
         assert_eq!(merged.tool_calls["x"].value.as_deref(), Some("x"));
         assert_eq!(merged.tool_calls["y"].value.as_deref(), Some("y"));
@@ -731,7 +736,8 @@ mod tests {
         assert_counters(&graph);
         graph.lease_sandbox(&path(&["p", "b"]));
 
-        assert!(graph.merge_siblings(&path(&["p"]), "a", "b"));
+        // b, and b/x merged into a/x
+        assert_eq!(graph.merge_siblings(&path(&["p"]), "a", "b"), 2);
         assert_counters(&graph);
         assert_eq!(graph.number_of_nodes, 5);
         assert_eq!(graph.find(path(&["p", "b"])).0.as_deref(), Some("p/b"));
@@ -767,7 +773,7 @@ mod tests {
             (&["p"], "z", "c"),
             (&["q"], "a", "c"),
         ] {
-            assert!(!graph.merge_siblings(&path(parent), survivor, absorbed));
+            assert_eq!(graph.merge_siblings(&path(parent), survivor, absorbed), 0);
         }
         assert_eq!(counters(&graph), before);
         assert_counters(&graph);
@@ -799,7 +805,8 @@ mod tests {
         // The evicted member is skipped, and a blue survivor without settlement turns red.
         let classes = [path(&["missing", "a", "b"]), path(&["c", "d"])];
         let result = graph.apply_contraction(&path(&["p"]), &classes, &path(&["b", "e"]));
-        assert_eq!((result, graph.number_of_nodes), ((2, 1), 5));
+        // b (with b/x merged into a/x) and d: three nodes removed
+        assert_eq!((result, graph.number_of_nodes), ((2, 1, 3), 5));
         assert_counters(&graph);
         let summary = |graph: &ToolCallGraph| {
             let parent = graph.root.child("p").unwrap();
@@ -819,7 +826,7 @@ mod tests {
         // joins them. A missing settled call is ignored.
         let classes = [path(&["a", "e", "a", "b"]), path(&["c", "e"])];
         let result = graph.apply_contraction(&path(&["p"]), &classes, &path(&["missing"]));
-        assert_eq!((result, graph.number_of_nodes), ((2, 0), 3));
+        assert_eq!((result, graph.number_of_nodes), ((2, 0, 2), 3));
         assert_counters(&graph);
         let expected = [("a+b+c+d+e".to_string(), false, 1)];
         assert_eq!(summary(&graph), expected);
@@ -828,11 +835,11 @@ mod tests {
         let classes = [path(&["a", "b"])];
         assert_eq!(
             graph.apply_contraction(&path(&["p"]), &classes, &[]),
-            (0, 0)
+            (0, 0, 0)
         );
         assert_eq!(
             graph.apply_contraction(&path(&["q"]), &classes, &path(&["a"])),
-            (0, 2)
+            (0, 2, 0)
         );
         assert_eq!(summary(&graph), expected);
         assert_counters(&graph);

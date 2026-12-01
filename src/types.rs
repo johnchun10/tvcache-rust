@@ -112,6 +112,8 @@ pub enum Response {
     ContractionResult {
         merged_classes: u32,
         skipped_calls: u32,
+        // Nodes removed, including descendants merged with a merged sibling.
+        merged_nodes: u32,
     },
     Error {
         message: String,
